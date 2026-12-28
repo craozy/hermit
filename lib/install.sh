@@ -72,7 +72,8 @@ install_packages() {
   # machine-id propio desde el principio: limine-entry-tool lo usa para nombrar las entradas
   run systemd-machine-id-setup --root="$TARGET"
   profile_hook pre_target
-  with_retries run pacstrap -K "${PACSTRAP_OPTS[@]}" "$TARGET" "${BASE_PKGS[@]}"
+  with_retries run pacstrap -K "${PACSTRAP_OPTS[@]}" "$TARGET" "${BASE_PKGS[@]}" ||
+    die "No pude instalar los paquetes de $DISTRO_NAME (¿hay red?)."
   profile_hook post_packages
   if ((DRY_RUN)); then
     printf '  $ genfstab -U %s >> %s/etc/fstab\n' "$TARGET" "$TARGET"
@@ -214,8 +215,11 @@ install_limine() {
 
 install_system() {
   install_profile
+  progress_step 3
   install_packages
+  progress_step 4
   install_config
+  progress_step 5
   sb_enroll
   if declare -F boot_install >/dev/null; then
     log_info "Instalando el arranque de $DISTRO_NAME…"

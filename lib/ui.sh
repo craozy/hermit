@@ -8,6 +8,14 @@ export GUM_INPUT_CURSOR_FOREGROUND=204 GUM_INPUT_PROMPT="❯ "
 export GUM_FILTER_HEADER_FOREGROUND=117 GUM_FILTER_INDICATOR_FOREGROUND=204
 export GUM_CONFIRM_PROMPT_FOREGROUND=117 GUM_CONFIRM_SELECTED_BACKGROUND=204
 
+# Pantalla nueva con el logo grande (bienvenida y mudanza)
+ui_welcome() {
+  [[ ${HERMIT_NO_CLEAR:-0} == 1 ]] || clear
+  logo_beside "$1"
+  if ((DRY_RUN)); then gum style --foreground 204 "  modo prueba (--dry-run): no se borra nada"; fi
+  echo
+}
+
 # Se llama casi siempre dentro de $(...), que es un subshell: por eso además de
 # salir le avisa al proceso principal ($$ sigue siendo el PID de hermit).
 ui_abort() {

@@ -2,8 +2,8 @@
 # hermit — cambiá de caparazón: reemplazá tu Linux por Arch, CachyOS u Omarchy
 # desde la terminal, sin ISO.
 #
-# Hasta el hito 3: la TUI pregunta todo y escribe hermit.env, y --stage arma el
-# sistema en RAM (y lo desarma). Todavía no borra ni particiona ningún disco.
+# La TUI pregunta todo y escribe hermit.env. Con "Instalar ahora" (o --pivot) se muda a la
+# RAM, y desde ahí stage2 formatea e instala.
 set -Eeuo pipefail
 
 HERMIT_SELF_VERSION=0.1.0
@@ -18,6 +18,10 @@ source "$HERMIT_DIR/lib/detect.sh"
 source "$HERMIT_DIR/lib/plan.sh"
 # shellcheck source=lib/envfile.sh
 source "$HERMIT_DIR/lib/envfile.sh"
+# shellcheck source=lib/logo.sh
+source "$HERMIT_DIR/lib/logo.sh"
+# shellcheck source=lib/progress.sh
+source "$HERMIT_DIR/lib/progress.sh"
 # shellcheck source=lib/ui.sh
 source "$HERMIT_DIR/lib/ui.sh"
 # shellcheck source=lib/tui.sh
@@ -36,7 +40,7 @@ usage() {
 hermit $HERMIT_VERSION — reemplazá tu Linux por otra distro sin ISO
 
 Uso:
-  sudo ./hermit              pregunta todo y guarda /run/hermit/hermit.env
+  sudo ./hermit              pregunta todo, guarda /run/hermit/hermit.env y ofrece instalar
   ./hermit --dry-run         lo mismo, sin root, y muestra los comandos que se correrían
   ./hermit --config ARCHIVO  usa un hermit.env ya hecho, sin preguntar
 
@@ -53,9 +57,10 @@ Sistema en RAM (hito 3, no toca los discos):
   --shell              con --stage, abre una shell adentro antes de terminar
   --unstage            desarma un stage que quedó montado
 
-Mudanza a la RAM (hito 4, SOLO en una máquina virtual):
-  --pivot              arma el stage en /run/nextroot y hace systemctl soft-reboot;
-                       desde la RAM, stage2 libera los discos y corre el plan
+Mudanza a la RAM e instalación (FORMATEA los discos del plan):
+  --pivot              con un hermit.env ya guardado: arma el stage en /run/nextroot y hace systemctl soft-reboot;
+                       desde la RAM, stage2 libera los discos, corre el plan e instala
+                       (HERMIT_PLAIN=1: texto corrido en vez de la pantalla de avance)
   -h, --help           esta ayuda
   -V, --version        versión
 
@@ -124,21 +129,7 @@ fi
 if ((PIVOT)); then
   env_file=${CONFIG:-$OUT}
   [[ -r $env_file ]] || die "No encontré $env_file. Primero corré hermit para generarlo (o pasalo con --config)."
-  detect_host
-  read_env "$env_file"
-  errs=$(validate_mounts "${MOUNTS:-}") || die "El hermit.env tiene un plan de discos inválido: ${errs//$'\n'/; }"
-  pivot_check
-  pivot_supported
-  pivot_network
-  ((DRY_RUN || ASSUME_YES)) || pivot_confirm
-  ((DRY_RUN)) && log_info "Esto es lo que haría --pivot (no se ejecutó nada):"
-  pivot_use_nextroot
-  stage_build "$env_file"
-  # Si falla la preparación, se desarma; después del soft-reboot ya no hay vuelta
-  trap '_stage_on_exit' EXIT
-  pivot_prepare
-  trap - EXIT
-  pivot_go
+  run_pivot "$env_file"
   exit 0
 fi
 
@@ -207,6 +198,17 @@ if ((DRY_RUN)); then
     log_info "Entrada de Windows para limine.conf:"
     limine_windows_entry "$boot_pu" "$WINDOWS_ESP_PARTUUID" | sed 's/^/  /'
   fi
+elif [[ -z $CONFIG ]]; then
+  echo
+  next=$(ui_choose "¿Qué hacemos?" \
+    "Instalar ahora   se muda a la RAM; antes te pide confirmar una vez más"$'\t'"install" \
+    "Solo guardar     no se toca ningún disco"$'\t'"save")
+  if [[ $next == install ]]; then
+    ui_welcome "la mudanza"
+    run_pivot "$OUT"
+  else
+    log_info "No se tocó ningún disco. Para instalar con lo que elegiste, volvé a correr Hermit con --pivot (antes de reiniciar: $OUT vive en la RAM)."
+  fi
 else
-  log_info "La parte que instala (stage2) llega en el hito 4. Por ahora no se tocó ningún disco."
+  log_info "No se tocó ningún disco. Para instalar, volvé a correr Hermit con --pivot."
 fi

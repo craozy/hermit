@@ -7,6 +7,9 @@
 # 3. corre el plan de discos: particionar, formatear y montar en /mnt
 # 4. pacstrap, configuración y Limine (install.sh)
 #
+# En la tty1 se ve la pantalla de avance (lib/progress.sh) y, al final, un menú. Todo lo que
+# dice queda en /run/hermit/stage2.log. Con HERMIT_PLAIN=1 en stage2.conf, texto corrido.
+#
 # Uso manual: stage2 [--dry-run] [--config ARCHIVO]
 set -Eeuo pipefail
 
@@ -19,6 +22,10 @@ source "$HERMIT_DIR/lib/detect.sh"
 source "$HERMIT_DIR/lib/plan.sh"
 # shellcheck source=lib/envfile.sh
 source "$HERMIT_DIR/lib/envfile.sh"
+# shellcheck source=lib/logo.sh
+source "$HERMIT_DIR/lib/logo.sh"
+# shellcheck source=lib/progress.sh
+source "$HERMIT_DIR/lib/progress.sh"
 # shellcheck source=lib/install.sh
 source "$HERMIT_DIR/lib/install.sh"
 
@@ -37,14 +44,55 @@ done
 STAGE2_FINAL=stay STAGE2_SERIAL="" STAGE2_CMDLINE_EXTRA=""
 ((DRY_RUN)) || { [[ -r /etc/hermit/stage2.conf ]] && source /etc/hermit/stage2.conf; }
 
+readonly STAGE2_LOG=/run/hermit/stage2.log
+TUI_TTY=""   # vacío: sin pantalla de avance
 if ((!DRY_RUN)); then
   mkdir -p /run/hermit
-  if [[ -n $STAGE2_SERIAL && -w $STAGE2_SERIAL ]]; then
-    exec > >(tee -a /run/hermit/stage2.log "$STAGE2_SERIAL") 2>&1
+  copies=("$STAGE2_LOG")
+  [[ -n $STAGE2_SERIAL && -w $STAGE2_SERIAL ]] && copies+=("$STAGE2_SERIAL")
+  if progress_available "${HERMIT_TTY:-/dev/tty1}"; then
+    TUI_TTY=${HERMIT_TTY:-/dev/tty1}
+    export TERM=${HERMIT_TERM:-linux}
+    chvt 1 2>/dev/null || true         # si venías de un escritorio, la pantalla está en otra
+    dmesg -n 1 2>/dev/null || true     # que el kernel no escriba encima
+  fi
+  # La consola del sistema suele ser la misma pantalla: ahí el texto taparía el avance. Si es
+  # otra (un puerto serie, en un servidor), el texto sigue saliendo por ahí.
+  if [[ -n $TUI_TTY && $(cat /sys/class/tty/console/active 2>/dev/null) =~ (^|\ )tty[0-9]+$ ]]; then
+    exec > >(exec tee -a "${copies[@]}" >/dev/null) 2>&1
   else
-    exec > >(tee -a /run/hermit/stage2.log) 2>&1
+    exec > >(exec tee -a "${copies[@]}") 2>&1
   fi
 fi
+
+# El menú del final, en la pantalla de avance. Vuelve cuando se elige reiniciar o si no se
+# puede preguntar (sin teclado): ahí queda la consola de root en la tty2.
+final_menu() { # final_menu ok|fail
+  local c opts
+  local reboot=$'Reiniciar en el sistema nuevo\treboot' shell=$'Abrir una consola\tshell' log=$'Ver el registro\tlog'
+  opts=("$reboot" "$shell" "$log")
+  [[ $1 == ok ]] || opts=("$log" $'Abrir una consola de rescate\tshell' $'Reiniciar\treboot')
+  while c=$(progress_menu "$TUI_TTY" "¿Qué hacemos?" "${opts[@]}" 2>"$TUI_TTY"); do
+    case $c in
+      reboot) systemctl reboot --no-block; return 0 ;;
+      shell)
+        printf '\e[H\e[2J  Consola de root en la RAM. Con "exit" volvés al menú.\n\n' >"$TUI_TTY"
+        (cd /root && setsid -cw bash -l) <"$TUI_TTY" >"$TUI_TTY" 2>&1 || true
+        ;;
+      log)
+        if command -v less >/dev/null; then
+          printf '\e[H\e[2J' >"$TUI_TTY"
+          LESSCHARSET=utf-8 less -R +G -P 'Registro: flechas para moverte, q para volver' "$STAGE2_LOG" <"$TUI_TTY" >"$TUI_TTY" 2>&1 || true
+        else
+          { printf '\e[H\e[2J'; tail -n 20 "$STAGE2_LOG"; printf '\n  Enter para volver'; } >"$TUI_TTY"
+          read -r <"$TUI_TTY" || return 0
+        fi
+        ;;
+    esac
+    progress_stop "$1"
+  done
+  return 0
+}
 
 finish() {
   local rc=$?
@@ -56,17 +104,39 @@ finish() {
     echo "── dmesg ──"; dmesg 2>/dev/null | tail -20 || true
     echo "── módulos ──"; ls /usr/lib/modules/ 2>/dev/null; uname -r
   fi
+  if [[ -n $TUI_TTY ]]; then
+    sleep 0.3   # que tee termine de escribir el registro
+    PROGRESS_TTY=$TUI_TTY PROGRESS_LOG=$STAGE2_LOG
+    if ((rc)); then progress_stop fail; else progress_stop ok; fi
+  fi
   case $STAGE2_FINAL in
     poweroff) systemctl poweroff --no-block ;;
     reboot) systemctl reboot --no-block ;;
-    *) : ;;
+    *)
+      if [[ -n $TUI_TTY ]]; then
+        if ((rc)); then final_menu fail; else final_menu ok; fi
+      fi
+      ;;
   esac
+  return 0
 }
 trap finish EXIT
 
 echo
 log_info "══ hermit · stage2: corriendo desde la RAM ══"
 read_env "$CONFIG"
+if [[ -n $TUI_TTY ]]; then
+  # shellcheck source=/dev/null
+  PROGRESS_NAME=$( source "$HERMIT_DIR/distros/$DISTRO.sh" 2>/dev/null && echo "$DISTRO_NAME" ) || PROGRESS_NAME=${DISTRO:-?}
+  PROGRESS_SUMMARY=(
+    "Usuario    ${NEW_USER:-?}@${NEW_HOSTNAME:-?}"
+    "Arranque   Limine${WINDOWS_ESP_PARTUUID:+ + Windows}"
+  )
+  progress_start "instalando $PROGRESS_NAME" "$TUI_TTY" "$STAGE2_LOG" \
+    "Liberar los discos" "Particionar y formatear" "Instalar paquetes" \
+    "Configurar el sistema" "Instalar el arranque (Limine)"
+fi
+progress_step 1
 errs=$(validate_mounts "$MOUNTS") || die "Plan de discos inválido: ${errs//$'\n'/; }"
 load_blockdevs
 
@@ -146,6 +216,7 @@ if ((!DRY_RUN)); then
 fi
 
 # ── 3. Plan de discos ──
+progress_step 2
 log_info "Preparando los discos…"
 # Los módulos de los sistemas de archivos del plan, cargados de antemano
 if ((!DRY_RUN)); then
