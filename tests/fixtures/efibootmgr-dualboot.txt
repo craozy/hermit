@@ -1,0 +1,6 @@
+BootCurrent: 0001
+Timeout: 1 seconds
+BootOrder: 0001,0000
+Boot0000* Windows Boot Manager	HD(1,GPT,11111111-AAAA-4AAA-8AAA-000000000001,0x800,0x100000)/\EFI\Microsoft\Boot\bootmgfw.efi57494e444f5753000100
+      dp: 04 01 2a 00 01 00 00 00 00 08 00 00
+Boot0001* ubuntu	HD(1,GPT,11111111-aaaa-4aaa-8aaa-000000000001,0x800,0x100000)/\EFI\ubuntu\shimx64.efi

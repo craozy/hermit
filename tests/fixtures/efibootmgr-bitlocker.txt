@@ -1,0 +1,4 @@
+BootCurrent: 0002
+BootOrder: 0002,0000
+Boot0000* Windows Boot Manager	HD(1,GPT,33333333-cccc-4ccc-8ccc-000000000001,0x800,0x32000)/\EFI\Microsoft\Boot\bootmgfw.efi
+Boot0002* Linux Boot Manager	HD(5,GPT,33333333-cccc-4ccc-8ccc-000000000005,0x800,0x32000)/\EFI\systemd\systemd-bootx64.efi

@@ -1,0 +1,212 @@
+#!/usr/bin/env bash
+# hermit — cambiá de caparazón: reemplazá tu Linux por Arch, CachyOS u Omarchy
+# desde la terminal, sin ISO.
+#
+# Hasta el hito 3: la TUI pregunta todo y escribe hermit.env, y --stage arma el
+# sistema en RAM (y lo desarma). Todavía no borra ni particiona ningún disco.
+set -Eeuo pipefail
+
+HERMIT_SELF_VERSION=0.1.0
+HERMIT_VERSION=$HERMIT_SELF_VERSION
+HERMIT_DIR=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
+
+# shellcheck source=lib/log.sh
+source "$HERMIT_DIR/lib/log.sh"
+# shellcheck source=lib/detect.sh
+source "$HERMIT_DIR/lib/detect.sh"
+# shellcheck source=lib/plan.sh
+source "$HERMIT_DIR/lib/plan.sh"
+# shellcheck source=lib/envfile.sh
+source "$HERMIT_DIR/lib/envfile.sh"
+# shellcheck source=lib/ui.sh
+source "$HERMIT_DIR/lib/ui.sh"
+# shellcheck source=lib/tui.sh
+source "$HERMIT_DIR/lib/tui.sh"
+# shellcheck source=lib/stage.sh
+source "$HERMIT_DIR/lib/stage.sh"
+# shellcheck source=lib/wifi.sh
+source "$HERMIT_DIR/lib/wifi.sh"
+# shellcheck source=lib/pivot.sh
+source "$HERMIT_DIR/lib/pivot.sh"
+
+trap 'exit 130' USR1
+
+usage() {
+  cat <<EOF
+hermit $HERMIT_VERSION — reemplazá tu Linux por otra distro sin ISO
+
+Uso:
+  sudo ./hermit              pregunta todo y guarda /run/hermit/hermit.env
+  ./hermit --dry-run         lo mismo, sin root, y muestra los comandos que se correrían
+  ./hermit --config ARCHIVO  usa un hermit.env ya hecho, sin preguntar
+
+Opciones:
+  -n, --dry-run        no toca nada: solo muestra el plan
+  -c, --config ARCHIVO saltea la TUI y lee la configuración de ARCHIVO
+  -o, --out ARCHIVO    dónde guardar hermit.env
+  -y, --yes            con --config, no pide confirmación
+  -d, --detect         muestra lo que Hermit detecta (discos, Windows, Secure Boot…) y sale
+
+Sistema en RAM (hito 3, no toca los discos):
+  --stage              arma el mini Arch en RAM con hermit.env, lo prueba y lo desarma
+  --keep               con --stage, lo deja montado en /run/hermit/stage
+  --shell              con --stage, abre una shell adentro antes de terminar
+  --unstage            desarma un stage que quedó montado
+
+Mudanza a la RAM (hito 4, SOLO en una máquina virtual):
+  --pivot              arma el stage en /run/nextroot y hace systemctl soft-reboot;
+                       desde la RAM, stage2 libera los discos y corre el plan
+  -h, --help           esta ayuda
+  -V, --version        versión
+
+Para probar con otros discos: HERMIT_LSBLK_FILE=tests/fixtures/dualboot.lsblk ./hermit -n
+EOF
+}
+
+DRY_RUN=0 CONFIG="" OUT="" ASSUME_YES=0 DETECT_ONLY=0
+STAGE=0 UNSTAGE=0 KEEP=0 STAGE_SHELL=0 PIVOT=0
+while (($#)); do
+  case $1 in
+    -n|--dry-run) DRY_RUN=1 ;;
+    -c|--config) CONFIG=${2:?falta el archivo después de --config}; shift ;;
+    -o|--out) OUT=${2:?falta el archivo después de --out}; shift ;;
+    -y|--yes) ASSUME_YES=1 ;;
+    -d|--detect) DETECT_ONLY=1 ;;
+    --stage) STAGE=1 ;;
+    --unstage) UNSTAGE=1 ;;
+    --keep) KEEP=1 ;;
+    --shell) STAGE_SHELL=1 ;;
+    --pivot) PIVOT=1 ;;
+    -h|--help) usage; exit 0 ;;
+    -V|--version) echo "hermit $HERMIT_VERSION"; exit 0 ;;
+    *) usage >&2; die "Opción desconocida: $1" ;;
+  esac
+  shift
+done
+
+if ((DETECT_ONLY)); then
+  detect_host
+  load_blockdevs
+  cache_esp_states
+  detect_report
+  exit 0
+fi
+
+if ((DRY_RUN)); then
+  OUT=${OUT:-${XDG_RUNTIME_DIR:-/tmp}/hermit/hermit.env}
+else
+  OUT=${OUT:-/run/hermit/hermit.env}
+  ((EUID == 0)) || die "Hermit necesita root: corré 'sudo ./hermit', o probalo sin riesgo con './hermit --dry-run'."
+fi
+
+if ((UNSTAGE)); then
+  stage_teardown
+  exit $?
+fi
+
+if ((STAGE)); then
+  env_file=${CONFIG:-$OUT}
+  [[ -r $env_file ]] || die "No encontré $env_file. Primero corré hermit para generarlo (o pasalo con --config)."
+  detect_host
+  read_env "$env_file"
+  errs=$(validate_mounts "${MOUNTS:-}") || die "El hermit.env tiene un plan de discos inválido: ${errs//$'\n'/; }"
+  ((DRY_RUN)) && log_info "Esto es lo que haría --stage (no se ejecutó nada):"
+  stage_build "$env_file"
+  ((STAGE_SHELL && !DRY_RUN)) && stage_shell
+  if ((KEEP && !DRY_RUN)); then
+    log_info "El stage queda montado en $STAGE_DIR. Para desarmarlo: sudo ./hermit --unstage"
+  else
+    stage_teardown
+  fi
+  exit 0
+fi
+
+if ((PIVOT)); then
+  env_file=${CONFIG:-$OUT}
+  [[ -r $env_file ]] || die "No encontré $env_file. Primero corré hermit para generarlo (o pasalo con --config)."
+  detect_host
+  read_env "$env_file"
+  errs=$(validate_mounts "${MOUNTS:-}") || die "El hermit.env tiene un plan de discos inválido: ${errs//$'\n'/; }"
+  pivot_check
+  pivot_supported
+  pivot_network
+  ((DRY_RUN || ASSUME_YES)) || pivot_confirm
+  ((DRY_RUN)) && log_info "Esto es lo que haría --pivot (no se ejecutó nada):"
+  pivot_use_nextroot
+  stage_build "$env_file"
+  # Si falla la preparación, se desarma; después del soft-reboot ya no hay vuelta
+  trap '_stage_on_exit' EXIT
+  pivot_prepare
+  trap - EXIT
+  pivot_go
+  exit 0
+fi
+
+need() { command -v "$1" >/dev/null 2>&1 || die "Falta '$1'. ${2:-}"; }
+need lsblk
+need numfmt
+if [[ -z $CONFIG ]]; then
+  need gum "Instalalo o usá get.sh, que lo baja solo."
+  need openssl "Hace falta para guardar la contraseña como hash."
+  [[ -t 0 && -t 1 ]] || die "La TUI necesita una terminal. Si lo corrés con curl | bash, usá get.sh."
+fi
+
+detect_host
+load_blockdevs
+((${#BD_NAME[@]})) || die "No encontré ningún disco."
+cache_esp_states
+
+if [[ -n $CONFIG ]]; then
+  read_env "$CONFIG"
+  : "${DISTRO:=arch}" "${DISK_MODE:=manual}" "${WIPE_DISK:=}" "${MOUNTS:=}" "${WINDOWS_DETECTED:=0}"
+  : "${NEW_HOSTNAME:=hermit}" "${NEW_USER:=}" "${PASSWORD_HASH:=}" "${TIMEZONE:=$HOST_TZ}"
+  : "${KEYMAP:=us}" "${LOCALE:=en_US.UTF-8}"
+  : "${SECURE_BOOT:=$SB_STATE}" "${SB_SIGN:=0}" "${WINDOWS_ESP_PARTUUID:=}" "${BITLOCKER_ACK:=0}"
+else
+  DISTRO="" DISK_MODE="" WIPE_DISK="" MOUNTS="" WINDOWS_DETECTED=0
+  NEW_HOSTNAME="" NEW_USER="" PASSWORD_HASH="" TIMEZONE="" KEYMAP="" LOCALE=""
+  SECURE_BOOT=$SB_STATE SB_SIGN=0 WINDOWS_ESP_PARTUUID="" BITLOCKER_ACK=0
+  tui_run
+  clear
+fi
+
+# Pase lo que pase en la TUI, el plan se valida otra vez acá
+if ! errs=$(validate_mounts "$MOUNTS"); then
+  log_err "El plan de discos no es válido:"
+  while IFS= read -r e; do log_err "  $e"; done <<<"$errs"
+  exit 1
+fi
+[[ -f $HERMIT_DIR/distros/$DISTRO.sh ]] || die "No hay perfil para la distro '$DISTRO'."
+
+if [[ -n $CONFIG ]]; then
+  log_info "hermit $HERMIT_VERSION · configuración de $CONFIG"
+  print_summary >&2
+  while IFS= read -r w; do [[ -n $w ]] && log_warn "$w"; done < <(warn_mounts "$MOUNTS")
+  if ((!DRY_RUN && !ASSUME_YES)); then
+    die "Con --config y sin --dry-run hace falta --yes para confirmar."
+  fi
+fi
+
+HERMIT_VERSION=$HERMIT_SELF_VERSION  # el env que se guarda lleva la versión de este hermit
+write_env "$OUT"
+log_ok "Configuración guardada en $OUT"
+
+if ((DRY_RUN)); then
+  echo >&2
+  log_info "Esto es lo que va a correr la instalación sobre los discos (no se ejecutó nada):"
+  while IFS= read -r cmd; do
+    printf '  %s\n' "$cmd"
+  done < <(plan_commands "$MOUNTS" "$WIPE_DISK")
+  if [[ -n $WINDOWS_ESP_PARTUUID ]]; then
+    boot_dev=$(mount_device "$MOUNTS" /boot)
+    boot_pu=""
+    if [[ -z $WIPE_DISK || $boot_dev != "$WIPE_DISK"* ]] && bi=$(bd_index "$boot_dev"); then
+      boot_pu=${BD_PARTUUID[bi]}
+    fi
+    echo >&2
+    log_info "Entrada de Windows para limine.conf:"
+    limine_windows_entry "$boot_pu" "$WINDOWS_ESP_PARTUUID" | sed 's/^/  /'
+  fi
+else
+  log_info "La parte que instala (stage2) llega en el hito 4. Por ahora no se tocó ningún disco."
+fi

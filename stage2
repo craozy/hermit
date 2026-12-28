@@ -1,0 +1,214 @@
+#!/usr/bin/env bash
+# stage2 — corre DENTRO del mini Arch en RAM, después del soft-reboot, como
+# hermit-stage2.service. No pregunta nada: todo sale de /etc/hermit/hermit.env.
+#
+# 1. libera los discos del plan: swap, montajes viejos y mappers (LUKS) encima
+# 2. comprueba que nada los esté usando
+# 3. corre el plan de discos: particionar, formatear y montar en /mnt
+# 4. pacstrap, configuración y Limine (install.sh)
+#
+# Uso manual: stage2 [--dry-run] [--config ARCHIVO]
+set -Eeuo pipefail
+
+HERMIT_DIR=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
+# shellcheck source=lib/log.sh
+source "$HERMIT_DIR/lib/log.sh"
+# shellcheck source=lib/detect.sh
+source "$HERMIT_DIR/lib/detect.sh"
+# shellcheck source=lib/plan.sh
+source "$HERMIT_DIR/lib/plan.sh"
+# shellcheck source=lib/envfile.sh
+source "$HERMIT_DIR/lib/envfile.sh"
+# shellcheck source=lib/install.sh
+source "$HERMIT_DIR/lib/install.sh"
+
+DRY_RUN=0 CONFIG=/etc/hermit/hermit.env TARGET=/mnt
+while (($#)); do
+  case $1 in
+    -n|--dry-run) DRY_RUN=1 ;;
+    -c|--config) CONFIG=${2:?}; shift ;;
+    *) die "Opción desconocida: $1" ;;
+  esac
+  shift
+done
+
+# stage2.conf: STAGE2_FINAL (stay|poweroff|reboot) y STAGE2_SERIAL (copia la salida a
+# otra terminal, ej. /dev/ttyS0 en tests/vm.sh)
+STAGE2_FINAL=stay STAGE2_SERIAL="" STAGE2_CMDLINE_EXTRA=""
+((DRY_RUN)) || { [[ -r /etc/hermit/stage2.conf ]] && source /etc/hermit/stage2.conf; }
+
+if ((!DRY_RUN)); then
+  mkdir -p /run/hermit
+  if [[ -n $STAGE2_SERIAL && -w $STAGE2_SERIAL ]]; then
+    exec > >(tee -a /run/hermit/stage2.log "$STAGE2_SERIAL") 2>&1
+  else
+    exec > >(tee -a /run/hermit/stage2.log) 2>&1
+  fi
+fi
+
+finish() {
+  local rc=$?
+  if ((rc != 0)); then
+    log_err "HERMIT-STAGE2: FALLÓ (código $rc). Log: /run/hermit/stage2.log · consola de rescate en tty2."
+  fi
+  ((DRY_RUN)) && return
+  if ((rc != 0)); then
+    echo "── dmesg ──"; dmesg 2>/dev/null | tail -20 || true
+    echo "── módulos ──"; ls /usr/lib/modules/ 2>/dev/null; uname -r
+  fi
+  case $STAGE2_FINAL in
+    poweroff) systemctl poweroff --no-block ;;
+    reboot) systemctl reboot --no-block ;;
+    *) : ;;
+  esac
+}
+trap finish EXIT
+
+echo
+log_info "══ hermit · stage2: corriendo desde la RAM ══"
+read_env "$CONFIG"
+errs=$(validate_mounts "$MOUNTS") || die "Plan de discos inválido: ${errs//$'\n'/; }"
+load_blockdevs
+
+# ── 1. Qué se libera ──
+
+# El plan + todo el disco que se borra
+DEVICES=()
+while read -r d; do [[ -n $d ]] && DEVICES+=("$d"); done < <(plan_devices "$MOUNTS")
+if [[ -n ${WIPE_DISK:-} ]]; then
+  DEVICES+=("$WIPE_DISK")
+  for i in $(list_parts "$WIPE_DISK"); do DEVICES+=("${BD_NAME[i]}"); done
+fi
+mapfile -t DEVICES < <(printf '%s\n' "${DEVICES[@]}" | sort -u)
+
+# Mappers (dm-crypt, LVM) apoyados en un dispositivo, de arriba hacia abajo
+dm_holders() {
+  local base h
+  base=$(basename "$(readlink -f "$1")")
+  for h in /sys/class/block/"$base"/holders/*; do
+    [[ -e $h ]] || continue
+    dm_holders "/dev/$(basename "$h")"
+    [[ -r $h/dm/name ]] && cat "$h/dm/name"
+  done
+  return 0
+}
+
+mounts_of() { # puntos de montaje de un dispositivo, los más profundos primero
+  if [[ -n ${HERMIT_LSBLK_FILE:-} ]]; then   # tests: lo que dice el fixture
+    local i
+    i=$(bd_index "$1") && [[ -n ${BD_MOUNT[i]} && ${BD_MOUNT[i]} != "[SWAP]" ]] && echo "${BD_MOUNT[i]}"
+    return 0
+  fi
+  findmnt -rn -S "$1" -o TARGET 2>/dev/null | sort -r || true
+}
+
+release() {
+  local dev=$1 m name sub
+  # swap
+  if grep -q "^$(readlink -f "$dev") " /proc/swaps 2>/dev/null; then run swapoff "$dev"; fi
+  # mappers encima (ej. la raíz cifrada del sistema viejo): primero sus montajes
+  while read -r name; do
+    [[ -n $name ]] || continue
+    while read -r sub; do [[ -n $sub ]] && run umount -l "$sub"; done < <(mounts_of "/dev/mapper/$name")
+    if grep -q "^/dev/mapper/$name \|^$(readlink -f "/dev/mapper/$name") " /proc/swaps 2>/dev/null; then
+      run swapoff "/dev/mapper/$name"
+    fi
+    run dmsetup remove --retry "$name"
+  done < <(dm_holders "$dev")
+  # montajes que hayan quedado del sistema viejo
+  while read -r m; do [[ -n $m ]] && run umount -l "$m"; done < <(mounts_of "$dev")
+  return 0
+}
+
+busy_reason() { # vacío si el dispositivo está libre
+  local dev=$1 real
+  real=$(readlink -f "$dev")
+  [[ -n $(mounts_of "$dev") ]] && { echo "sigue montado en $(mounts_of "$dev" | head -1)"; return; }
+  grep -q "^$real " /proc/swaps 2>/dev/null && { echo "se usa como swap"; return; }
+  [[ -n $(dm_holders "$dev") ]] && { echo "tiene encima $(dm_holders "$dev" | tr '\n' ' ')"; return; }
+  return 0
+}
+
+log_info "Liberando: ${DEVICES[*]}"
+for d in "${DEVICES[@]}"; do release "$d"; done
+((DRY_RUN)) || udevadm settle 2>/dev/null || true
+
+# ── 2. Que esté todo libre ──
+if ((!DRY_RUN)); then
+  fail=0
+  for d in "${DEVICES[@]}"; do
+    [[ -b $d ]] || { log_err "$d no existe"; fail=1; continue; }
+    why=$(busy_reason "$d")
+    if [[ -n $why ]]; then log_err "$d $why"; fail=1; fi
+  done
+  ((fail == 0)) || die "Hay discos ocupados: no formateo nada."
+  log_ok "Discos libres: el sistema viejo ya no los usa"
+fi
+
+# ── 3. Plan de discos ──
+log_info "Preparando los discos…"
+# Los módulos de los sistemas de archivos del plan, cargados de antemano
+if ((!DRY_RUN)); then
+  for fs in $(for e in $MOUNTS; do IFS=: read -r _ _ f _ <<<"$e"; echo "$f"; done | sort -u); do
+    [[ $fs == swap ]] && continue
+    grep -qw "$fs" /proc/filesystems || modprobe "$fs" || log_warn "No pude cargar el módulo $fs"
+  done
+fi
+declare -A OLD_UUID=()
+if ((!DRY_RUN)); then
+  for d in $(formatted_devices "$MOUNTS"); do OLD_UUID[$d]=$(blkid -s UUID -o value "$d" 2>/dev/null || true); done
+fi
+if luks_on; then
+  [[ -n ${LUKS_PASSPHRASE:-} ]] || die "LUKS=1 pero no hay clave del disco."
+  if ((DRY_RUN)); then
+    printf '  $ (clave del disco en %s, 600)\n' "$LUKS_KEYFILE"
+  else
+    mkdir -p "$(dirname "$LUKS_KEYFILE")"
+    (umask 077; printf '%s' "$LUKS_PASSPHRASE" >"$LUKS_KEYFILE")
+  fi
+fi
+unset LUKS_PASSPHRASE
+while IFS= read -r cmd; do
+  [[ -n $cmd ]] || continue
+  read -ra argv <<<"$cmd"
+  ((DRY_RUN)) || log_info "\$ $cmd"
+  run "${argv[@]}"
+done < <(plan_commands "$MOUNTS" "${WIPE_DISK:-}" "$TARGET")
+
+if ((!DRY_RUN)); then
+  # Que udev se entere de los UUID nuevos: genfstab -U los lee de ahí
+  udevadm trigger --action=change --subsystem-match=block 2>/dev/null || true
+  udevadm settle 2>/dev/null || true
+  for d in $(formatted_devices "$MOUNTS"); do
+    new=$(blkid -p -s UUID -o value "$d" 2>/dev/null || true)
+    [[ -n $new && $new != "${OLD_UUID[$d]:-}" ]] || die "$d no quedó formateado."
+    log_ok "$d formateado (UUID nuevo $new)"
+  done
+  mountpoint -q "$TARGET" || die "$TARGET no quedó montado."
+  findmnt -R "$TARGET" || true
+  log_ok "HERMIT-STAGE2: discos listos en $TARGET"
+fi
+
+# ── 4. Instalación ──
+install_system
+if ((!DRY_RUN)); then
+  sync
+  # pacstrap -K deja gpg-agent/dirmngr corriendo sobre el llavero de /mnt. En la RAM no
+  # corre nada más nuestro, así que se terminan por nombre.
+  pkill -x gpg-agent 2>/dev/null || true
+  pkill -x dirmngr 2>/dev/null || true
+  sleep 1
+  if ! umount -R "$TARGET" 2>/dev/null; then
+    log_warn "No pude desmontar $TARGET (se desmonta al apagar). Lo usan:"
+    fuser -vm "$TARGET" 2>&1 | tail -n +2 || true
+  fi
+  if luks_on; then
+    cryptsetup close "$LUKS_STAGE_NAME" 2>/dev/null || log_warn "No pude cerrar $LUKS_STAGE_NAME (se cierra al apagar)."
+  fi
+  log_ok "HERMIT-STAGE2: $DISTRO_NAME instalado. Usuario: $NEW_USER"
+fi
+case $STAGE2_FINAL in
+  poweroff) log_info "Apagando…" ;;
+  reboot) log_info "Reiniciando en el sistema nuevo…" ;;
+  *) log_info "Listo: reiniciá cuando quieras (systemctl reboot). Consola de root en tty2 (Ctrl+Alt+F2)." ;;
+esac
