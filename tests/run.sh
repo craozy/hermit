@@ -497,6 +497,8 @@ printf '✗ No pude bajar los paquetes\n✗ Falló el armado: desarmando el stag
 out=$(frame fail 80 25 1261)
 eq "falla: marca el paso" "1" "$(grep -cE '^ x Instalar paquetes' <<<"$out")"
 eq "falla: dice por qué" "1" "$(grep -c '^ No pude bajar los paquetes$' <<<"$out")"
+eq "falla: y lo que pasó justo antes" "1" "$(grep -A3 'No pude bajar' <<<"$out" | grep -c '^ 0000')"
+eq "falla: no muestra la limpieza de después" "0" "$(grep -c 'armado\|HERMIT' <<<"$out")"
 eq "falla: deja lugar para el menú" "1" "$(($(wc -l <<<"$out") <= 19))"
 out=$(frame ok 80 25 1581)
 eq "listo: tiempo total" "1" "$(grep -c 'listo en 9:41' <<<"$out")"

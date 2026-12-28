@@ -150,12 +150,20 @@ _pivot_build() {
   trap - EXIT
 }
 
+# Ctrl+C a mitad de la preparación: que se entienda y que la terminal quede usable
+_pivot_cut() {
+  log_err "Se cortó antes de terminar (¿Ctrl+C?)." 2>>"$log"
+  progress_stop fail
+  log_err "Tus discos siguen como estaban. Registro: $log"
+}
+
 # Lo mismo con la pantalla de avance: la salida va a un registro
 _pivot_build_tui() {
-  local log=${HERMIT_PIVOT_LOG:-/run/hermit/pivot.log} rc
+  local rc
+  log=${HERMIT_PIVOT_LOG:-/run/hermit/pivot.log}   # sin local: la usa _pivot_cut al salir
   mkdir -p "$(dirname "$log")"
   : >"$log"
-  trap 'progress_stop fail; log_err "Cortado. Registro: '"$log"'"' EXIT
+  trap '_pivot_cut' EXIT
   progress_start "preparando la mudanza a la RAM" /dev/tty "$log" \
     "Descargar el mini Arch" "Extraerlo en la RAM" "Preparar pacman" \
     "Instalar herramientas de disco" "Preparar la mudanza"

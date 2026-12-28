@@ -82,7 +82,7 @@ final_menu() { # final_menu ok|fail
       log)
         if command -v less >/dev/null; then
           printf '\e[H\e[2J' >"$TUI_TTY"
-          LESSCHARSET=utf-8 less -R +G -P 'Registro: flechas para moverte, q para volver' "$STAGE2_LOG" <"$TUI_TTY" >"$TUI_TTY" 2>&1 || true
+          LESSCHARSET=utf-8 less -R +G -P 'Registro - flechas para moverte, q para volver' "$STAGE2_LOG" <"$TUI_TTY" >"$TUI_TTY" 2>&1 || true
         else
           { printf '\e[H\e[2J'; tail -n 20 "$STAGE2_LOG"; printf '\n  Enter para volver'; } >"$TUI_TTY"
           read -r <"$TUI_TTY" || return 0
@@ -96,6 +96,7 @@ final_menu() { # final_menu ok|fail
 
 finish() {
   local rc=$?
+  set +e   # nada de lo que sigue (diagnóstico, dibujo) puede cortar el final
   if ((rc != 0)); then
     log_err "HERMIT-STAGE2: FALLÓ (código $rc). Log: /run/hermit/stage2.log · consola de rescate en tty2."
   fi

@@ -49,6 +49,13 @@ _progress_reason() {
   echo "${r:-Se frenó sin explicar por qué: mirá el registro.}"
 }
 
+# Las líneas justo antes de la falla: dicen más que la limpieza y el diagnóstico de después
+_progress_before_fail() { # _progress_before_fail n motivo
+  (($1 > 0)) && [[ -r $PROGRESS_LOG ]] || return 0
+  tail -c 65536 "$PROGRESS_LOG" | sed '/HERMIT-STAGE2: FALLÓ/,$d; /Falló el armado/,$d' |
+    _progress_clean | { grep -vxF "x $2" || true; } | tail -n "$1"
+}
+
 # Una pantalla entera. Lee PROGRESS_*; no guarda nada.
 progress_frame() { # progress_frame run|ok|fail columnas filas ahora
   local mode=$1 cols=$2 rows=$3 now=$4 LC_ALL=C.UTF-8
@@ -97,7 +104,10 @@ progress_frame() { # progress_frame run|ok|fail columnas filas ahora
   if [[ $mode == fail ]]; then
     n=$(_progress_reason)
     printf ' %s%s%s%s' "$hot" "${n:0:cols - 2}" "$off" "$eol"
-    used=$((used + 1 + PROGRESS_MENU))
+    while IFS= read -r t; do
+      printf ' %s%s%s%s' "$dim" "${t:0:cols - 2}" "$off" "$eol"
+    done < <(_progress_before_fail $((rows - used - PROGRESS_MENU - 2)) "$n")
+    return 0
   else
     local bar=$((cols - 14 < PROGRESS_BAR ? cols - 14 : PROGRESS_BAR)) full done=$((cur > 0 ? cur - 1 : 0))
     full=$((bar * done / total))
