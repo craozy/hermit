@@ -68,7 +68,7 @@ show_disks() {
 # ── 1. Bienvenida y distro ──────────────────────────────────────────────
 
 step_welcome() {
-  ui_header "cambiá de caparazón"
+  ui_welcome "cambiá de caparazón"
   local net="sin red" uefi="BIOS"
   ((HOST_NET)) && net="red ✓"
   ((HOST_UEFI)) && uefi="UEFI"

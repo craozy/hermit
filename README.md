@@ -1,4 +1,9 @@
-# Hermit
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo-name-dark.svg">
+    <img src="assets/logo-name-light.svg" alt="Hermit" width="420">
+  </picture>
+</h1>
 
 Cambiá de caparazón: reemplazá tu Linux por **Arch**, **CachyOS** u **Omarchy** desde la
 terminal, sin ISO ni pendrive. Hermit pregunta todo con una TUI hecha con
@@ -55,6 +60,28 @@ HERMIT_LSBLK_FILE=$F/bitlocker.lsblk HERMIT_EFIBOOTMGR_FILE=$F/efibootmgr-bitloc
 HERMIT_EFIVARS_DIR=$F/efivars-sb-on ./hermit --dry-run
 ```
 
+## La pantalla de avance
+
+Al terminar las preguntas podés elegir **Instalar ahora** o **Solo guardar** (para seguir después
+con `--pivot`). La preparación y la instalación se siguen en una pantalla con los pasos, el tiempo
+de cada uno y las últimas líneas del registro:
+
+```
+ √ Liberar los discos              0:03
+ √ Particionar y formatear         0:06
+ ► Instalar paquetes               4:12
+ · Configurar el sistema
+ · Instalar el arranque (Limine)
+
+ ████████████████░░░░░░░░░░░░░░░░░░░░░░░░  2 de 5
+```
+
+Al final hay un menú para reiniciar, abrir una consola de root o ver el registro. Si algo falla,
+dice en qué paso y por qué, con el mismo menú. El registro completo queda en
+`/run/hermit/pivot.log` (la preparación) y `/run/hermit/stage2.log` (la instalación).
+
+Con `HERMIT_PLAIN=1`, o si no hay terminal, se ve el texto corrido.
+
 ## El sistema en RAM
 
 ```bash
@@ -108,10 +135,10 @@ empresarial (802.1X) o la clave vive en el llavero de tu usuario, frena antes y 
    `post_install` del perfil, y Limine en la ESP: `EFI/limine/BOOTX64.EFI`, `limine.conf` con
    el kernel y Windows, la entrada en el firmware (`efibootmgr`) y la ruta de respaldo
    `EFI/BOOT/BOOTX64.EFI` si está libre (en una ESP compartida con Windows no la pisa).
-6. Desmonta `/mnt` y se queda en la RAM para que reinicies (o apaga/reinicia solo, según
+6. Desmonta `/mnt` y muestra el menú final en la tty1 (o apaga/reinicia solo, según
    `HERMIT_STAGE2_FINAL`).
 
-En este hito se niega a correr fuera de una VM (`systemd-detect-virt`). Para probarlo:
+Para probarlo en una VM:
 
 ```bash
 sudo pacman -S qemu-base
@@ -264,6 +291,8 @@ lib/log.sh        mensajes
 lib/detect.sh     host, discos y roles de partición (ESP, Windows, BitLocker, LUKS…). Solo lee
 lib/plan.sh       el plan de discos: validación y comandos. Funciones puras
 lib/envfile.sh    escribir y leer hermit.env
+lib/logo.sh       el logo en la terminal y los colores
+lib/progress.sh   la pantalla de avance y el menú final
 lib/ui.sh         envoltorios de gum
 lib/tui.sh        las pantallas
 lib/stage.sh      el sistema en RAM: tmpfs, bootstrap, chroot y desarmado
@@ -274,6 +303,7 @@ lib/wifi.sh       la red Wi-Fi y su clave, para llevarlas al mini Arch
 keys/omarchy.gpg  llave pública del repo de Omarchy (huellas en distros/omarchy.sh)
 stage2            corre en la RAM: libera los discos, corre el plan e instala
 distros/*.sh      un perfil por distro: paquetes, pre_install, post_install, kernel_files
+assets/           el logo en SVG: color, negro, blanco, chico (16 px) y con el nombre
 tests/run.sh      tests sin dependencias
 ```
 

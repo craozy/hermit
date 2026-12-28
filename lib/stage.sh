@@ -206,11 +206,15 @@ stage_build() {
   stage_mount
   # Si algo falla de acá en adelante (error o die), se desarma todo al salir
   trap '_stage_on_exit' EXIT
+  progress_step 1
   stage_fetch "$STAGE_DL/$BOOTSTRAP_FILE"
+  progress_step 2
   stage_extract "$STAGE_DL/$BOOTSTRAP_FILE"
   stage_configure "$env_file"
   stage_bind
+  progress_step 3
   stage_keyring
+  progress_step 4
   stage_extra_packages
   stage_verify
   trap - EXIT

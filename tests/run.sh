@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Tests de las partes que no son interactivas. Uso: tests/run.sh
 set -uo pipefail
+export LC_ALL=C.UTF-8   # para contar caracteres y no bytes
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 FIX=$ROOT/tests/fixtures
 # shellcheck source=../lib/log.sh
@@ -16,6 +17,10 @@ DRY_RUN=0
 source "$ROOT/lib/stage.sh"
 # shellcheck source=../lib/install.sh
 source "$ROOT/lib/install.sh"
+# shellcheck source=../lib/logo.sh
+source "$ROOT/lib/logo.sh"
+# shellcheck source=../lib/progress.sh
+source "$ROOT/lib/progress.sh"
 
 pass=0 fail=0
 eq() { # eq "nombre" "esperado" "obtenido"
@@ -190,13 +195,15 @@ if [[ $(cat /proc/1/comm 2>/dev/null) == systemd ]]; then
   sed -e 's/^DISTRO=.*/DISTRO=arch/' -e 's/^SECURE_BOOT=.*/SECURE_BOOT=off/' "$tmp/hermit.env" >"$tmp/pv.env"
   out=$(HERMIT_VIRT=none "$ROOT/hermit" --pivot --yes --config "$tmp/pv.env" 2>&1; echo "rc=$?")
   eq "pivot: sin root no corre" "1" "$(grep -c 'rc=1' <<<"$out")"
-  out=$(HERMIT_VIRT=none "$ROOT/hermit" -n --pivot --config "$tmp/pv.env" 2>&1)
+  # El plan firma con sbctl: el firmware (simulado) tiene que estar en Setup Mode
+  out=$(HERMIT_EFIVARS_DIR=$FIX/efivars-setup HERMIT_VIRT=none "$ROOT/hermit" -n --pivot --config "$tmp/pv.env" 2>&1)
   eq "pivot dry-run: avisa que es hardware real" "1" "$(grep -c 'Hardware real' <<<"$out")"
   eq "pivot dry-run: tmpfs en /run/nextroot" "1" "$(grep -c 'mount -t tmpfs .* /run/nextroot' <<<"$out")"
   eq "pivot dry-run: herramientas de disco" "1" "$(grep -c 'pacman -Sy --noconfirm --needed gptfdisk dosfstools e2fsprogs' <<<"$out")"
   eq "pivot dry-run: servicio stage2" "1" "$(grep -c 'ExecStart=/opt/hermit/stage2' <<<"$out")"
   eq "pivot dry-run: gpt-auto apagado" "1" "$(grep -c 'systemd-gpt-auto-generator' <<<"$out")"
   eq "pivot dry-run: soft-reboot al final" "  \$ systemctl soft-reboot" "$(tail -1 <<<"$out")"
+  eq "pivot dry-run: la tty1 queda para el avance" "1" "$(grep -c 'ln -sf /dev/null .*/getty@tty1.service' <<<"$out")"
   out=$(HERMIT_VIRT=kvm "$ROOT/hermit" -n --pivot --config "$tmp/pv.env" 2>&1)
   eq "pivot dry-run: reconoce la VM" "1" "$(grep -c 'Máquina virtual detectada (kvm)' <<<"$out")"
 fi
@@ -260,7 +267,8 @@ if [[ $(cat /proc/1/comm 2>/dev/null) == systemd && -d /sys/firmware/efi ]]; the
     kv=${c%%|*} msg=${c#*|} key=${kv%%=*}
     grep -v "^$key=" "$tmp/h5.env" >"$tmp/g.env"
     echo "$kv" >>"$tmp/g.env"
-    out=$(HERMIT_VIRT=kvm "$ROOT/hermit" -n --pivot --config "$tmp/g.env" 2>&1; echo "rc=$?")
+    sb=off; [[ $key == SECURE_BOOT ]] && sb=on
+    out=$(HERMIT_EFIVARS_DIR=$FIX/efivars-sb-$sb HERMIT_VIRT=kvm "$ROOT/hermit" -n --pivot --config "$tmp/g.env" 2>&1; echo "rc=$?")
     eq "pivot frena: $kv" "1" "$(grep -c "$msg" <<<"$out")"
     eq "pivot frena sin montar: $kv" "0" "$(grep -c 'mount -t tmpfs' <<<"$out")"
   done
@@ -444,6 +452,67 @@ out=$(wifi 'pivot_network; echo "${STAGE_EXTRA_PKGS[*]}"')
 eq "wifi: suma iwd a la RAM" "1" "$(tail -1 <<<"$out" | grep -cE '(^| )iwd$')"
 eq "wifi: no muestra la clave" "0" "$(grep -c 'clave secreta' <<<"$out")"
 eq "wifi: sin clave pide cable" "1" "$(FAKE_PSK= wifi 'pivot_network' | grep -c 'Conectá un cable')"
+
+# ── logo ──
+logo=$(NO_COLOR=1 logo_lines)
+eq "logo: 7 líneas" "7" "$(wc -l <<<"$logo")"
+eq "logo: 22 caracteres por línea" "22" "$(while IFS= read -r l; do echo "${#l}"; done <<<"$logo" | sort -u)"
+eq "logo: sin color con NO_COLOR" "0" "$(grep -c $'\e' <<<"$logo")"
+eq "logo: 16 colores en la consola de texto" "1" "$(NO_COLOR="" TERM=linux logo_lines | grep -c $'\e\\[1;36m.*\e\\[1;35m.*▀█▄')"
+mixed=0
+for ((y = 0; y < ${#LOGO_GRID[@]}; y += 2)); do
+  for ((x = 0; x < 22; x++)); do
+    [[ ${LOGO_GRID[y]:x:1}${LOGO_GRID[y + 1]:x:1} == @(SB|BS) ]] && mixed=1
+  done
+done
+eq "logo: ningún carácter mezcla dos colores" "0" "$mixed"
+
+# ── pantalla de avance ──
+pg=$tmp/progress; mkdir -p "$pg"
+PROGRESS_STEPS=("Liberar los discos" "Particionar y formatear" "Instalar paquetes" "Configurar el sistema" "Instalar el arranque (Limine)")
+PROGRESS_TITLE="instalando Arch Linux" PROGRESS_NAME="Arch Linux" PROGRESS_STATE=$pg/state PROGRESS_LOG=$pg/log PROGRESS_SUMMARY=("Usuario    ana@lab")
+printf '1 1000\n2 1003\n3 1009\n' >"$PROGRESS_STATE"
+printf 'viejo\n#  1%%\r##  50%%\r### 100%%\n\e[36m✓ con color\e[0m\nBajando…\n%0300d\n' 7 >"$PROGRESS_LOG"
+frame() { NO_COLOR=1 progress_frame "$@" | sed 's/\x1b\[[0-9;?]*[A-Za-z]//g'; }
+out=$(frame run 80 25 1261)
+eq "avance: paso terminado con su tiempo" "1" "$(grep -cE '^ √ Particionar y formatear +0:06$' <<<"$out")"
+eq "avance: paso actual con el tiempo corriendo" "1" "$(grep -cE '^ ► Instalar paquetes +4:12$' <<<"$out")"
+eq "avance: paso pendiente sin tiempo" "1" "$(grep -cE '^ · Configurar el sistema *$' <<<"$out")"
+eq "avance: barra" "1" "$(grep -cE '^ █{16}░{24}  2 de 5$' <<<"$out")"
+eq "avance: del \\r queda lo último" "1" "$(grep -c '^ ### 100%$' <<<"$out")"
+eq "avance: símbolos que la consola sí tiene" "1" "$(grep -c '^ √ con color$' <<<"$out")"
+eq "avance: sin puntos suspensivos de un carácter" "0" "$(grep -c '…' <<<"$out")"
+eq "avance: nada pasa del ancho" "1" "$(($(while IFS= read -r l; do echo "${#l}"; done <<<"$out" | sort -n | tail -1) < 80))"
+eq "avance: entra en la pantalla" "1" "$(($(wc -l <<<"$out") <= 25))"
+eq "avance: con logo en 80x25" "1" "$(grep -c '▀██████████▀' <<<"$out")"
+out=$(frame run 40 15 1261)
+eq "avance chica: sin logo" "0" "$(grep -c '▀██████████▀' <<<"$out")"
+eq "avance chica: muestra el paso" "1" "$(grep -c '► Instalar paquetes' <<<"$out")"
+eq "avance chica: entra a lo ancho" "1" "$(($(while IFS= read -r l; do echo "${#l}"; done <<<"$out" | sort -n | tail -1) < 40))"
+eq "avance chica: entra a lo alto" "1" "$(($(wc -l <<<"$out") <= 15))"
+echo "6 1270" >>"$PROGRESS_STATE"
+eq "avance: todo terminado" "1" "$(frame run 80 25 1300 | grep -cE '^ █{40}  5 de 5$')"
+sed -i '$d' "$PROGRESS_STATE"
+printf '✗ No pude bajar los paquetes\n✗ Falló el armado: desarmando el stage…\n✗ HERMIT-STAGE2: FALLÓ (código 1).\n' >>"$PROGRESS_LOG"
+out=$(frame fail 80 25 1261)
+eq "falla: marca el paso" "1" "$(grep -cE '^ x Instalar paquetes' <<<"$out")"
+eq "falla: dice por qué" "1" "$(grep -c '^ No pude bajar los paquetes$' <<<"$out")"
+eq "falla: y lo que pasó justo antes" "1" "$(grep -A3 'No pude bajar' <<<"$out" | grep -c '^ 0000')"
+eq "falla: no muestra la limpieza de después" "0" "$(grep -c 'armado\|HERMIT' <<<"$out")"
+eq "falla: deja lugar para el menú" "1" "$(($(wc -l <<<"$out") <= 19))"
+out=$(frame ok 80 25 1581)
+eq "listo: tiempo total" "1" "$(grep -c 'listo en 9:41' <<<"$out")"
+eq "listo: resumen" "1" "$(grep -c '^ √ Usuario    ana@lab$' <<<"$out")"
+: >"$PROGRESS_STATE"
+eq "falla antes del primer paso: igual dice por qué" "1" "$(frame fail 80 25 1261 | grep -c '^ No pude bajar los paquetes$')"
+PROGRESS_LOG=$pg/no-existe
+eq "sin registro no se rompe" "1" "$(frame fail 80 25 1261 | grep -c 'Se frenó sin explicar')"
+eq "tiempo de más de una hora" "1:02:05" "$(progress_time 3725)"
+nok "sin terminal no hay pantalla de avance" progress_available "$pg/no-es-tty"
+nok "HERMIT_PLAIN la apaga" env HERMIT_PLAIN=1 bash -c 'source "$1"; progress_available /dev/tty' _ "$ROOT/lib/progress.sh"
+# Sin gum, el menú es numerado; con la entrada cerrada devuelve error (no se queda en bucle)
+eq "menú sin gum" "shell" "$(PROGRESS_GUM=no progress_menu /dev/stdin "¿Qué hacemos?" $'Reiniciar\treboot' $'Consola\tshell' 2>/dev/null <<<$'9\n2')"
+nok "menú sin gum ni teclado" env bash -c 'source "$1/lib/logo.sh"; source "$1/lib/progress.sh"; PROGRESS_GUM=no progress_menu /dev/null "¿?" "$(printf "a\tb")" </dev/null' _ "$ROOT"
 
 echo
 echo "$pass ok, $fail fallaron"
