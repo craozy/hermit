@@ -37,10 +37,17 @@ y los avisos. Con `sudo` además puede montar en solo lectura las ESP que no est
 Sin root y sin riesgo: hace todas las preguntas, guarda la configuración en
 `$XDG_RUNTIME_DIR/hermit/hermit.env` y muestra los comandos que se correrían sobre los discos.
 
-Con una línea, como va a quedar cuando esté publicado:
+Con una línea, sin descargar nada antes:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/craozy/hermit/main/get.sh | bash -s -- --dry-run
+curl -fsSL https://install.craozy.dev/hermit | bash -s -- --dry-run
+```
+
+Para instalar de verdad es el mismo comando con `sudo` y sin `--dry-run`. Reinstala el disco: hacé un
+backup antes.
+
+```bash
+curl -fsSL https://install.craozy.dev/hermit | sudo bash
 ```
 
 `get.sh` baja gum (si no está, verificando el checksum) y Hermit a una carpeta temporal, y lo
