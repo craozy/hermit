@@ -415,6 +415,9 @@ eq "metal: a batería frena" "1" "$(HOST_RAM_MB=8000 metal | grep -c 'enchufala'
 eq "metal: dry-run solo avisa" "1" "$(DRY=1 HOST_RAM_MB=8000 metal | grep -c 'SIGUE')"
 echo 1 >"$pw/AC/online"
 eq "metal: enchufada sigue" "1" "$(HOST_RAM_MB=8000 metal | grep -c 'SIGUE')"
+echo 0 >"$pw/AC/online"; echo Device >"$pw/BAT0/scope"
+eq "metal: la batería de un mouse no frena" "1" "$(HOST_RAM_MB=8000 metal | grep -c 'SIGUE')"
+rm "$pw/BAT0/scope"; echo 1 >"$pw/AC/online"
 eq "metal: poca RAM frena" "1" "$(HOST_RAM_MB=1500 metal | grep -c 'hacen falta 3072')"
 eq "metal: por SSH avisa" "1" "$(SSH_CONNECTION='1 2 3 4' HOST_RAM_MB=8000 metal | grep -c 'Estás por SSH')"
 
