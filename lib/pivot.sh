@@ -101,6 +101,8 @@ pivot_metal_checks() {
   local ps=${HERMIT_SYSFS_POWER:-/sys/class/power_supply} d bat=0 ac=0 problem=""
   for d in "$ps"/*; do
     [[ -r $d/type ]] || continue
+    # scope=Device: la batería de un periférico (mouse, teclado, auriculares), no la de la máquina
+    [[ $(cat "$d/scope" 2>/dev/null) == Device ]] && continue
     case $(<"$d/type") in
       Battery) bat=1 ;;
       Mains | USB | USB_C | USB_PD) [[ $(cat "$d/online" 2>/dev/null) == 1 ]] && ac=1 ;;
